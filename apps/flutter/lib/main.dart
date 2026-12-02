@@ -8,7 +8,6 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -33,6 +32,20 @@ import 'utils/desktop_window.dart';
 import 'utils/android_links.dart';
 import 'utils/utils.dart';
 
+String? getDefaultSystemFontFamily() {
+  if (Platform.isWindows) {
+    return 'Microsoft YaHei UI';
+  }
+  return null;
+}
+
+List<String>? getDefaultSystemFontFallbacks() {
+  if (Platform.isWindows) {
+    return const ['Microsoft YaHei', 'Arial', 'sans-serif'];
+  }
+  return null;
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -43,23 +56,17 @@ void main() async {
     DeviceOrientation.landscapeRight,
   ]);
 
-  await GStorage.init();
-  if (Platform.isWindows) {
-    // The runner has already opened the window at its remembered size and
-    // colour; only the minimum size and the memory are set up here.
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     await windowManager.ensureInitialized();
-    final support = await getApplicationSupportDirectory();
-    desktopWindowMemory = DesktopWindowMemory(GStorage.settings,
-        nativeState: File('${support.path}/window_state'))
-      ..attach();
-    unawaited(_applyMinimumWindowSize());
-  } else if (Platform.isLinux || Platform.isMacOS) {
-    await windowManager.ensureInitialized();
-    final windowMemory =
-        desktopWindowMemory = DesktopWindowMemory(GStorage.settings);
-    final bounds = await _primaryStartupBounds(windowMemory.savedSize);
+    // The native runner starts on the primary display. Keep sizing and
+    // positioning there so mixed-DPI monitors do not mix logical coordinates.
+    final display = await screenRetriever.getPrimaryDisplay();
+    final bounds = desktopStartupBounds(
+        (display.visiblePosition ?? Offset.zero) &
+            (display.visibleSize ?? display.size));
     WindowOptions windowOptions = WindowOptions(
-      minimumSize: _minimumWindowSize(bounds),
+      minimumSize: Size(bounds.width.clamp(0, 400).toDouble(),
+          bounds.height.clamp(0, 540).toDouble()),
       size: bounds.size,
       skipTaskbar: false,
       titleBarStyle:
@@ -67,12 +74,11 @@ void main() async {
     );
     await windowManager.waitUntilReadyToShow(windowOptions);
     await windowManager.setPosition(bounds.topLeft);
-    if (windowMemory.savedMaximized) await windowManager.maximize();
     await windowManager.show();
     await windowManager.focus();
-    windowMemory.attach();
   }
 
+  await GStorage.init();
   MediaLoadPolicy.current = MediaLoadPolicy(GStorage.settings)..start();
   await AppContentFilter.init();
   final onboarding = OnboardingState.current = OnboardingState(
@@ -105,31 +111,6 @@ void main() async {
   WidgetsBinding.instance.addPostFrameCallback((_) {
     if (links != null) unawaited(links.ready());
   });
-}
-
-DesktopWindowMemory? desktopWindowMemory;
-
-// The native runner starts on the primary display. Keep sizing and
-// positioning there so mixed-DPI monitors do not mix logical coordinates.
-Future<Rect> _primaryStartupBounds(Size? saved) async {
-  final display = await screenRetriever.getPrimaryDisplay();
-  return desktopStartupBounds(
-      (display.visiblePosition ?? Offset.zero) &
-          (display.visibleSize ?? display.size),
-      saved: saved);
-}
-
-Size _minimumWindowSize(Rect bounds) => Size(
-    bounds.width.clamp(0, 400).toDouble(),
-    bounds.height.clamp(0, 540).toDouble());
-
-Future<void> _applyMinimumWindowSize() async {
-  try {
-    final bounds = await _primaryStartupBounds(desktopWindowMemory?.savedSize);
-    await windowManager.setMinimumSize(_minimumWindowSize(bounds));
-  } catch (_) {
-    // A missing minimum only lets the window shrink further.
-  }
 }
 
 class C001APKAPP extends StatefulWidget {
@@ -199,6 +180,8 @@ class _C001APKAPPState extends State<C001APKAPP> {
     final lightTheme = applyAppTypography(ThemeData(
       colorScheme: lightColorScheme,
       useMaterial3: true,
+      fontFamily: getDefaultSystemFontFamily(),
+      fontFamilyFallback: getDefaultSystemFontFallbacks(),
       navigationBarTheme: NavigationBarThemeData(
           surfaceTintColor: (lightDynamic != null && useMaterial)
               ? lightColorScheme.surfaceTint
@@ -237,6 +220,8 @@ class _C001APKAPPState extends State<C001APKAPP> {
     final darkTheme = applyAppTypography(ThemeData(
       colorScheme: darkColorScheme,
       useMaterial3: true,
+      fontFamily: getDefaultSystemFontFamily(),
+      fontFamilyFallback: getDefaultSystemFontFallbacks(),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: <TargetPlatform, PageTransitionsBuilder>{
           TargetPlatform.android: AppPredictiveBackPageTransitionsBuilder(),
@@ -291,13 +276,11 @@ class _C001APKAPPState extends State<C001APKAPP> {
           ThemeMode.dark => Brightness.dark,
           ThemeMode.system => MediaQuery.platformBrightnessOf(context),
         };
-        final theme = brightness == Brightness.dark ? darkTheme : lightTheme;
-        desktopWindowMemory?.rememberBackground(theme.colorScheme.surface);
         // GetMaterialApp retains its initial themes. Apply the current theme
         // above the navigator so asynchronous system colors and settings
         // changes also reach existing routes and dialogs.
         return AnimatedTheme(
-          data: theme,
+          data: brightness == Brightness.dark ? darkTheme : lightTheme,
           child: FlutterSmartDialog(
             toastBuilder: (String msg) => CustomToast(msg: msg),
             child: MediaQuery(
